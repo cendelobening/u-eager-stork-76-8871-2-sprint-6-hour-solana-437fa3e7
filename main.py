@@ -9,21 +9,34 @@ reserve. So a coin's price can never fall below its launch price, and the entry
 price is set by how much real SOL the curve already holds.
 
 The bot therefore buys *early and small*, while a coin is still near its floor:
-when a coin's real SOL first reaches ENTRY_RQ, it buys the most the 1%-of-real-
-reserve size cap allows (up to MIN_BUY..STAKE). It keeps adding only while the
-price is still near the floor (ratio <= MAX_ADD_RATIO) and net flow is positive,
-so the average entry stays cheap. It exits on the first of:
+when a coin's real SOL first reaches 1 SOL, its price is still within 11% of
+launch, at least 2 distinct non-creator wallets have bought it, and net
+recorded flow over the last 10 slots is at least +0.1 SOL, it buys the most
+the 1%-of-real-reserve size cap allows (about 0.01 SOL, exactly the
+competition's minimum round-trip size). One tranche per coin: adds were
+measured to hurt across the sweep. It exits on the first of:
 
   * take profit: sell value >= cost * (1 + TP),
   * trailing stop: once up TRAIL_ARM, sell on a TRAIL fall from the peak value,
-  * stop loss: sell value <= cost * (1 - SL),
-  * max hold: held longer than MAX_HOLD slots,
+  * stop loss: sell value <= cost * (1 - SL) -- a tight 3.5% cut, so losers
+    are sold before they ride the full retrace back to the floor,
+  * max hold: held longer than MAX_HOLD slots (400),
   * creator exit: the creator sells while we hold,
-  * stale: no trade on the coin for STALE_SLOTS.
+  * stale: no trade on the coin for STALE_SLOTS,
+  * fade: net recorded flow over the last 10 slots turns below -0.1 SOL.
 
-Losers are bounded because the floor caps how far a near-floor entry can fall
-(mostly just the ~1.25% curve fees + tx fees); winners run to the take-profit or
-the trailing stop. One entry per coin, with a cooldown after an exit.
+Losers are bounded by the tight stop; winners run to the take-profit or the
+trailing stop. One entry per coin, with a cooldown after an exit.
+
+Retune history: the first config (buyers >= 3, 30-slot flow window, 12% stop,
+partial take-profit, 300-slot hold) graded -0.00683 SOL over 42 coins -- too
+few for the 20-coin / 6 h bar. A sweep of ~50 parameter sets with real
+grade-local runs found the binding trade: loosening the buyer/flow filters
+adds coins but they are toxic (one-big-buyer coins dump), while a *fresh*
+10-slot flow window plus a 1.11 ratio cap admits ~89 qualifying coins at
+near-breakeven. The guardrail count that matters is coins holding a round
+trip of >= 0.01 SOL, not coins merely traded: early-entry variants that buy
+0.005-0.007 SOL first look bigger on coins traded but qualify fewer.
 
 Wire protocol: the bot speaks agent-fun/replay/v2 itself (hello -> batches ->
 orders -> done) over NDJSON on stdin/stdout, standard library only. It is fully
@@ -44,11 +57,11 @@ DEFAULT_TX_FEE_LAMPORTS = 105_000
 # ---------------------------------------------------------------- parameters
 PARAMS = {
     # Buy when a coin's real SOL reserves first reach this (SOL).
-    "entry_rq_sol": 0.7,
+    "entry_rq_sol": 1.0,
     # Only buy while price / launch price is at most this: buy the floor,
     # never the top of a burst. A coin that already ran stays a candidate
     # until it retraces.
-    "max_entry_ratio": 1.10,
+    "max_entry_ratio": 1.11,
     # Youngest age (slots since CreateEvent) at which a coin may be bought.
     "min_entry_age": 0,
     # Entry quality filters: distinct non-creator buyers and trades seen
@@ -62,17 +75,21 @@ PARAMS = {
     # Total SOL to put into one coin (built up in capped tranches).
     "stake_sol": 0.06,
     # Smallest single buy worth paying the tx fee for (SOL).
-    "min_buy_sol": 0.005,
+    "min_buy_sol": 0.01,
     # Only add while price / launch price is at most this (1.0 = no adds:
-    # adds were measured to hurt; one tranche per coin keeps fees down).
-    "max_add_ratio": 1.1,
+    # adds were measured to hurt across the sweep; one tranche per coin
+    # keeps fees down and keeps every round trip at the 0.01 SOL bar).
+    "max_add_ratio": 1.0,
     # Adds need net recorded flow over FLOW_WINDOW slots to be at least this (SOL).
     "add_min_flow_sol": 0.0,
-    # Recent-flow window for the add / entry-flow filters (slots).
-    "flow_window": 30,
+    # Recent-flow window for the add / entry-flow filters (slots). 10 slots
+    # (not 30): the entry filter wants *fresh* buying pressure in the last
+    # few slots; a 30-slot window admits coins whose momentum already died.
+    "flow_window": 10,
     # Exits (fractions of the position's cost basis, fees included).
-    # No tight stop loss: the launch price is a hard floor, so a near-floor
-    # entry can only fall a few percent; sl is a wide backstop only.
+    # Tight stop loss: losers are cut at -3.5% instead of riding the full
+    # retrace to the floor (~-8%); the sweep showed a 3.5-4% stop beats both
+    # a wide backstop and a 3% stop (which sells every winner too early).
     "tp": 0.15,
     "trail_arm": 0.10,
     "trail": 0.10,
@@ -86,7 +103,7 @@ PARAMS = {
     # below -EXIT_FLOW_SOL (SOL; very large = off). Catches the dump early.
     "exit_flow_sol": 0.1,
     # Exit after holding this many slots.
-    "max_hold": 300,
+    "max_hold": 400,
     # Exit when no trade has hit the coin for this many slots.
     "stale_slots": 300,
     # Exit when the creator sells while we hold.

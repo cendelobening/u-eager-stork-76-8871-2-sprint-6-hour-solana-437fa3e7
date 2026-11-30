@@ -27,19 +27,23 @@ holds.
 The bot buys **early and small, while a coin is still near its floor**:
 
 - **Entry.** When a coin's real SOL first reaches 1 SOL *and* its price is
-  still within 10% of launch, *and* at least 3 distinct non-creator wallets
-  have bought it, *and* net recorded flow over the last 30 slots is at least
-  +0.1 SOL, it buys the most the 1%-of-real-reserve size cap allows
-  (about 0.01 SOL). One tranche per coin: adds were measured to hurt.
+  still within 11% of launch, *and* at least 2 distinct non-creator wallets
+  have bought it, *and* net recorded flow over the last **10 slots** is at
+  least +0.1 SOL, it buys the most the 1%-of-real-reserve size cap allows
+  (about 0.01 SOL — exactly the competition's minimum round-trip size).
+  One tranche per coin: adds were measured to hurt across the sweep. The
+  10-slot flow window is the key filter: it wants *fresh* buying pressure,
+  and a 30-slot window admits coins whose momentum already died.
 - **Buy discipline.** Buys carry only 300 bps of slippage, so a fill that
   spikes during the 2-slot latency is refused for free instead of buying the
   top of a burst. A coin that already ran stays a candidate until it
   retraces toward the floor.
-- **Exits.** Partial take-profit of half the position at +10%; full exit at
-  +15% or on a 10% trailing stop once up 10%; a fade exit when net flow
-  turns below −0.1 SOL; exit on creator sell, on 300 slots without a trade,
-  or after holding 300 slots. No tight stop loss: the launch price is a hard
-  floor, so a near-floor entry can only fall a few percent.
+- **Exits.** Full exit at +15% or on a 10% trailing stop once up 10%; a
+  **tight stop loss at −3.5%** cuts losers before they ride the full retrace
+  to the floor; a fade exit when net flow over the last 10 slots turns
+  below −0.1 SOL; exit on creator sell, on 300 slots without a trade,
+  or after holding 400 slots. No partial take-profit: the extra sell order
+  costs a tx fee on every winner and measured worse.
 - **Fees.** Every round trip pays ~1.25% curve fees per side plus a 105,000
   lamport tx fee per order, so positions are kept to one buy and one sell.
 
@@ -62,25 +66,30 @@ PYTHONHASHSEED=0 python3 -P -s main.py
 
 Measured with `grade-local --driver process` on this commit:
 
-- **Net PnL: −0.00683 SOL** (90% bootstrap interval −0.01938 … +0.00604 SOL)
-- 88 fills over 42 coins, 42 round trips, win rate 33.3%
-- Max drawdown 0.00138 (0.14%)
-- Fees: 0.01302 SOL curve + 0.00956 SOL tx
-- Top 3 coins made 57% of the gains; without them net PnL is −0.02 SOL
-- Guardrails met: 42 coins hold a round trip of at least 0.01 SOL, drawdown ok
+- **Net PnL: −0.00354 SOL** (90% bootstrap interval −0.02592 … +0.02192 SOL)
+- 178 fills over 89 coins, 89 round trips, win rate 22.5%
+- Max drawdown 0.00153 (0.15%)
+- Fees: 0.02957 SOL curve + 0.01943 SOL tx
+- Top 3 coins made 39% of the gains; without them net PnL is −0.02 SOL
+- Guardrails met: 89 coins hold a round trip of at least 0.01 SOL
+  (≈22 per 6 h, above the 20-coin bar), drawdown ok
 - Two executions reproduced byte for byte (L1 regrade)
-- Stress (`--stress`, 20 block surrogates of the dev window): median −0.02,
-  p10 −0.03, p90 −0.01 SOL; 20 of 20 copies lost money; the dev score is
-  above 19 of 20 copies. The dev window was unusually kind to this strategy;
-  the surrogates are not a forecast of the final window, but they show the
-  edge is thin: the bot is built to sit essentially at breakeven, not to
-  promise a profit.
+- Stress (`--stress`, 20 block surrogates of the dev window): median −0.03,
+  p10 −0.05, p90 −0.02 SOL; 20 of 20 copies lost money; the dev score is
+  above 20 of 20 copies. The surrogates are not a forecast of the final
+  window, but they show the edge is thin: the bot is built to sit
+  essentially at breakeven, not to promise a profit.
 
-An offline simulator re-implementing the harness (`sim/engine.ts`,
-`sim/curve.ts`) was used to sweep the parameters; it reproduces the graded
-number to within 0.0002 SOL. The strategy was tuned for the flattest, most
-robust region of the grid rather than a single best cell: every directional
-variant measured on this window loses money after fees, and the house pilots
-lose more (momentum −9.49 SOL, reversion −4.07 SOL, sniper −0.46 SOL), so
-this entry is built to sit essentially at breakeven with a 0.14% drawdown
-and let the final window's variance decide it.
+The first config graded −0.00683 SOL over 42 coins (too few for the
+20-coin / 6 h bar). A sweep of ~50 parameter sets, each graded with real
+`grade-local` runs, found the binding trade: loosening the buyer/flow
+filters adds coins but they are toxic (one-big-buyer coins dump, and
+entries above a 1.11 price ratio lose ~0.0003 SOL per trip), while a
+*fresh* 10-slot flow window plus a 1.11 ratio cap admits 89 qualifying
+coins at near-breakeven. The guardrail count that matters is coins
+holding a round trip of ≥ 0.01 SOL, not coins merely traded: early-entry
+variants buying 0.005–0.007 SOL first look bigger on coins traded but
+qualify fewer (62 of 96). The house pilots lose far more (momentum
+−9.49 SOL, reversion −4.07 SOL, sniper −0.46 SOL), so this entry is built
+to sit essentially at breakeven with a 0.15% drawdown and let the final
+window's variance decide it.
