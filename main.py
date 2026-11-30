@@ -44,7 +44,7 @@ DEFAULT_TX_FEE_LAMPORTS = 105_000
 # ---------------------------------------------------------------- parameters
 PARAMS = {
     # Buy when a coin's real SOL reserves first reach this (SOL).
-    "entry_rq_sol": 1.0,
+    "entry_rq_sol": 0.7,
     # Only buy while price / launch price is at most this: buy the floor,
     # never the top of a burst. A coin that already ran stays a candidate
     # until it retraces.
@@ -54,18 +54,18 @@ PARAMS = {
     # Entry quality filters: distinct non-creator buyers and trades seen
     # before a first buy (0 = off), and net recorded flow over FLOW_WINDOW
     # slots at entry (SOL; very negative = off).
-    "min_buyers": 3,
+    "min_buyers": 2,
     "min_trades": 0,
     "entry_min_flow_sol": 0.1,
     # Oldest age (slots since CreateEvent) at which a first buy may be decided.
-    "max_entry_age": 4000,
+    "max_entry_age": 20000,
     # Total SOL to put into one coin (built up in capped tranches).
     "stake_sol": 0.06,
     # Smallest single buy worth paying the tx fee for (SOL).
-    "min_buy_sol": 0.01,
+    "min_buy_sol": 0.005,
     # Only add while price / launch price is at most this (1.0 = no adds:
     # adds were measured to hurt; one tranche per coin keeps fees down).
-    "max_add_ratio": 1.0,
+    "max_add_ratio": 1.1,
     # Adds need net recorded flow over FLOW_WINDOW slots to be at least this (SOL).
     "add_min_flow_sol": 0.0,
     # Recent-flow window for the add / entry-flow filters (slots).
@@ -76,11 +76,11 @@ PARAMS = {
     "tp": 0.15,
     "trail_arm": 0.10,
     "trail": 0.10,
-    "sl": 0.12,
+    "sl": 0.035,
     # Partial take-profit: sell TP1_PART of the position once it is worth
     # TP1 over its cost (0 = off). Banks frequent small spikes; the rest
     # rides to tp / the trailing stop.
-    "tp1": 0.10,
+    "tp1": 0,
     "tp1_part": 0.5,
     # Fade exit: sell when net recorded flow over FLOW_WINDOW slots falls
     # below -EXIT_FLOW_SOL (SOL; very large = off). Catches the dump early.
@@ -93,6 +93,9 @@ PARAMS = {
     "exit_on_dev_sell": True,
     # Slots to wait after an exit before the same coin may be bought again.
     "cooldown": 600,
+    # Max first buys per coin (1 = never rebuy a coin we exited; 2 = one
+    # rebuy after the cooldown, e.g. after a retrace to the floor).
+    "max_entries": 1,
     # Slippage allowed on buys (bps): tight, so a fill that spikes during
     # the 2-slot latency is refused for free instead of buying the top.
     # Sells go out wide open.
@@ -482,8 +485,9 @@ class Strategy:
                            "max_slippage_bps": p["sell_slippage_bps"]})
             self.exiting.add(mint)
             if tape is not None:
+                # No done=True here: a rebuy after the cooldown is allowed
+                # up to max_entries (the cooldown + entry count gate it).
                 tape.last_exit_slot = now
-                tape.done = True
 
         # ---- entries and adds -------------------------------------------
         free = state.free_cash_lamports()
@@ -521,8 +525,8 @@ class Strategy:
                 continue
             if now - tape.last_exit_slot < p["cooldown"]:
                 continue
-            if tape.entries >= 1 and mint not in self.held:
-                # Already bought this coin once and exited it: done for good.
+            if tape.entries >= p["max_entries"] and mint not in self.held:
+                # Entry budget for this coin is spent: done for good.
                 self.candidates.pop(mint, None)
                 continue
             ratio = price_ratio(curve.vq, curve.vt, tape.vq0, tape.vt0)
